@@ -19,7 +19,7 @@ export default function WarehouseOrders({ workshop = 'B' }) {
   const [pmcOptions, setPmcOptions] = useState([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
-  const [completedOrders, setCompletedOrders] = useState([]);
+  const [availableOrders, setAvailableOrders] = useState([]);
   const [selectedOrderId, setSelectedOrderId] = useState(null);
   const [form] = Form.useForm();
 
@@ -37,27 +37,21 @@ export default function WarehouseOrders({ workshop = 'B' }) {
     const { data } = await axios.get(`${API}/_/pmc-options`, { params: { workshop } });
     setPmcOptions(data);
   };
-  const fetchCompletedOrders = async () => {
+  const fetchAvailableOrders = async () => {
     try {
-      const { data } = await axios.get(`${API}/_/completed-orders`, { params: { workshop } });
-      setCompletedOrders(data);
-    } catch (e) { /* 选项加载失败不阻塞手填 */ }
+      const { data } = await axios.get(`${API}/_/available-orders`, { params: { workshop } });
+      setAvailableOrders(data);
+    } catch (e) { message.error('订单加载失败，请重试'); }
   };
 
   useEffect(() => { fetchList(); }, [workshop, filter]);
-  useEffect(() => { fetchPmcOptions(); fetchCompletedOrders(); }, [workshop]);
+  useEffect(() => { fetchPmcOptions(); fetchAvailableOrders(); }, [workshop]);
 
-  // 从已完成订单选择要入库的模 → 自动带出资料
-  const handlePickCompletedOrder = (orderId) => {
+  // 关联订单后，送货啤数由用户按本次实际产量填写。
+  const handlePickOrder = (orderId) => {
     setSelectedOrderId(orderId);
-    const o = completedOrders.find(x => x.id === orderId);
+    const o = availableOrders.find(x => x.id === orderId);
     if (!o) return;
-    // 件数(PCS) = 实际啤数 × 出模数；算不出则退回订单的包装数量
-    const shots = o.accumulated ?? null;
-    const cavityNum = Number(o.cavity);
-    const autoPcs = (shots != null && Number.isFinite(cavityNum) && cavityNum > 0)
-      ? shots * cavityNum
-      : (o.packing_qty ?? null);
     form.setFieldsValue({
       order_no: o.order_no || '',
       mold_no: o.mold_no || o.product_code || '',
@@ -69,14 +63,15 @@ export default function WarehouseOrders({ workshop = 'B' }) {
       shot_weight: o.shot_weight ?? null,
       material_kg: o.material_kg ?? null,
       order_qty: o.quantity_needed ?? null,
-      delivery_shots: shots,
+      delivery_shots: null,
       cavity: o.cavity != null ? String(o.cavity) : '',
-      delivery_pcs: autoPcs,
+      delivery_pcs: null,
       notes: o.order_notes || '',
     });
   };
 
   const openCreate = () => {
+    fetchAvailableOrders();
     setEditingId(null);
     setSelectedOrderId(null);
     form.resetFields();
@@ -90,6 +85,7 @@ export default function WarehouseOrders({ workshop = 'B' }) {
 
   const openEdit = (row) => {
     setEditingId(row.id);
+    setSelectedOrderId(row.source_order_id || null);
     form.resetFields();
     form.setFieldsValue({
       ...row,
@@ -104,6 +100,7 @@ export default function WarehouseOrders({ workshop = 'B' }) {
       const payload = {
         ...v,
         workshop,
+        ...(editingId ? {} : { source_order_id: selectedOrderId }),
         delivery_date: v.delivery_date ? v.delivery_date.format('YYYY-MM-DD') : null,
       };
       if (editingId) {
@@ -114,7 +111,7 @@ export default function WarehouseOrders({ workshop = 'B' }) {
         message.success('已新建');
       }
       setDrawerOpen(false);
-      fetchList(); fetchPmcOptions();
+      fetchList(); fetchPmcOptions(); fetchAvailableOrders();
     } catch (e) {
       if (e?.errorFields) return; // form validation
       message.error('保存失败：' + (e.response?.data?.message || e.message));
@@ -126,6 +123,7 @@ export default function WarehouseOrders({ workshop = 'B' }) {
       await axios.delete(`${API}/${id}`);
       message.success('已删除');
       fetchList();
+      fetchAvailableOrders();
     } catch (e) {
       message.error('删除失败');
     }
@@ -200,7 +198,7 @@ export default function WarehouseOrders({ workshop = 'B' }) {
 
   return (
     <div>
-      <ErpReceiptReturns workshop={workshop} onChanged={fetchList} />
+      <ErpReceiptReturns workshop={workshop} onChanged={() => { fetchList(); fetchAvailableOrders(); }} />
       <Card size="small" style={{ marginBottom: 12 }}>
         <Space wrap>
           <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建入库单</Button>
@@ -255,20 +253,25 @@ export default function WarehouseOrders({ workshop = 'B' }) {
         onClose={() => setDrawerOpen(false)}
         extra={<Space><Button onClick={() => setDrawerOpen(false)}>取消</Button><Button type="primary" onClick={handleSave}>保存</Button></Space>}
       >
-        <Form form={form} layout="vertical" size="small">
-          {/* === 从已完成订单选择入库的模（仅新建时显示） === */}
+        <Form form={form} layout="vertical" size="small" onValuesChange={(changed, values) => {
+          if (selectedOrderId && ('delivery_shots' in changed || 'cavity' in changed)) {
+            const cavity = Number(values.cavity);
+            form.setFieldsValue({ delivery_pcs: values.delivery_shots != null && Number.isFinite(cavity) && cavity > 0 ? values.delivery_shots * cavity : null });
+          }
+        }}>
+          {/* === 选择仍有待送数量的订单 === */}
           {!editingId && (
-            <Form.Item label="选择已完成订单（哪套模入库）" style={{ marginBottom: 12 }}>
+            <Form.Item label="关联订单（选择本次送货的订单）" style={{ marginBottom: 12 }}>
               <Select
                 showSearch
                 allowClear
                 value={selectedOrderId}
-                onChange={v => v ? handlePickCompletedOrder(v) : setSelectedOrderId(null)}
-                placeholder={`搜索货号 / 模号 / 单号（本车间已完成订单 ${completedOrders.length} 条）`}
+                onChange={v => v ? handlePickOrder(v) : setSelectedOrderId(null)}
+                placeholder={`搜索货号 / 模号 / 单号（本车间待送订单 ${availableOrders.length} 条）`}
                 optionFilterProp="label"
-                options={completedOrders.map(o => ({
+                options={availableOrders.map(o => ({
                   value: o.id,
-                  label: `${o.mold_no || o.product_code || '-'} · ${o.mold_name || ''}${o.material_name ? ' · ' + o.material_name : ''} · ${o.color || ''} · 单号 ${o.order_no || '-'}`,
+                  label: `${o.mold_no || o.product_code || '-'} · ${o.mold_name || ''}${o.material_name ? ' · ' + o.material_name : ''} · ${o.color || ''} · 单号 ${o.order_no || '-'} · 剩余 ${o.remaining_shots} 啤`,
                 }))}
               />
             </Form.Item>
@@ -322,8 +325,8 @@ export default function WarehouseOrders({ workshop = 'B' }) {
             <Form.Item name="order_qty" label="下单啤数" style={{ width: '33%' }}>
               <InputNumber style={{ width: '100%' }} />
             </Form.Item>
-            <Form.Item name="delivery_shots" label="数量（啤数）" style={{ width: '34%' }}>
-              <InputNumber style={{ width: '100%' }} />
+            <Form.Item name="delivery_shots" label="数量（啤数）" rules={selectedOrderId ? [{ required: true, type: 'number', min: 1, message: '请输入送货啤数' }, { validator: (_, v) => v == null || Number.isSafeInteger(v) ? Promise.resolve() : Promise.reject(new Error('请输入整数啤数')) }] : []} style={{ width: '34%' }}>
+              <InputNumber min={selectedOrderId ? 1 : undefined} precision={0} style={{ width: '100%' }} />
             </Form.Item>
             <Form.Item name="delivery_pcs" label="件数（PCS）" style={{ width: '33%' }}>
               <InputNumber style={{ width: '100%' }} />

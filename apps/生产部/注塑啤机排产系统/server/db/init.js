@@ -400,10 +400,29 @@ function initDatabase() {
     ['applicant',                'TEXT'],  // 入仓申请人
     ['dept_supervisor',          'TEXT'],  // 部门主管
     ['warehouse_keeper',         'TEXT'],  // 仓管
+    ['source_order_id',          'INTEGER'], // 关联的生产订单
   ];
   for (const [col, type] of piWhExtras) {
     try { db.prepare(`ALTER TABLE pi_warehouse_orders ADD COLUMN ${col} ${type}`).run(); } catch(e){}
   }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_piwh_source_order ON pi_warehouse_orders(source_order_id);
+    CREATE TRIGGER IF NOT EXISTS protect_delivered_order_delete
+    BEFORE DELETE ON orders
+    WHEN EXISTS (SELECT 1 FROM pi_warehouse_orders WHERE source_order_id = OLD.id)
+    BEGIN
+      SELECT RAISE(ABORT, '已有入库单关联此订单，不能删除');
+    END;
+    CREATE TRIGGER IF NOT EXISTS protect_delivered_order_quantity
+    BEFORE UPDATE OF quantity_needed ON orders
+    WHEN NEW.quantity_needed IS NOT OLD.quantity_needed
+      AND EXISTS (SELECT 1 FROM pi_warehouse_orders WHERE source_order_id = OLD.id)
+      AND (typeof(NEW.quantity_needed) NOT IN ('integer', 'real') OR NEW.quantity_needed <
+        (SELECT SUM(delivery_shots) FROM pi_warehouse_orders WHERE source_order_id = OLD.id))
+    BEGIN
+      SELECT RAISE(ABORT, '需啤数不能低于已登记的送货啤数');
+    END;
+  `);
 
   initErpReceiptReview(db);
   // Names travel independently from the immutable ERP mold/source identity.

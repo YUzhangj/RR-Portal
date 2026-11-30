@@ -294,7 +294,7 @@ router.put('/:id', (req, res) => {
     );
     res.json({ id: Number(req.params.id), ...o });
   } catch (err) {
-    res.status(500).json({ message: '更新失败：' + err.message });
+    res.status(err.code === 'SQLITE_CONSTRAINT_TRIGGER' ? 409 : 500).json({ message: '更新失败：' + err.message });
   }
 });
 
@@ -304,7 +304,7 @@ router.delete('/:id', (req, res) => {
     stmts().deleteOne.run(req.params.id);
     res.json({ message: '已删除' });
   } catch (err) {
-    res.status(500).json({ message: '删除失败：' + err.message });
+    res.status(err.code === 'SQLITE_CONSTRAINT_TRIGGER' ? 409 : 500).json({ message: '删除失败：' + err.message });
   }
 });
 
@@ -315,7 +315,7 @@ router.delete('/', (req, res) => {
     db.prepare('DELETE FROM orders WHERE workshop = ?').run(workshop);
     res.json({ message: '已清空' });
   } catch (err) {
-    res.status(500).json({ message: '清空失败：' + err.message });
+    res.status(err.code === 'SQLITE_CONSTRAINT_TRIGGER' ? 409 : 500).json({ message: '清空失败：' + err.message });
   }
 });
 

@@ -13,6 +13,7 @@ const COLS = [
   'unit_price', 'amount',
   'box_glue', 'box_paper', 'pallet', 'notes',
   'pmc_follow', 'workshop', 'status', 'schedule_item_id',
+  'source_order_id',
   // 入库单实物单字段
   'color_powder_no', 'color_powder_batch', 'shift',
   'material_pickup_no', 'color_powder_pickup_no',
@@ -109,12 +110,16 @@ router.get('/:id', (req, res) => {
 router.post('/', (req, res) => {
   try {
     const row = recalcAmount(pick(req.body));
-    const cols = COLS.filter(c => row[c] != null);
-    const sql = `INSERT INTO pi_warehouse_orders (${cols.join(',')}) VALUES (${cols.map(c => '@' + c).join(',')})`;
-    const result = db.prepare(sql).run(row);
+    const result = db.transaction(() => {
+      validateOrderDelivery(row);
+      const cols = COLS.filter(c => row[c] != null);
+      const sql = `INSERT INTO pi_warehouse_orders (${cols.join(',')}) VALUES (${cols.map(c => '@' + c).join(',')})`;
+      return db.prepare(sql).run(row);
+    })();
     const created = db.prepare('SELECT * FROM pi_warehouse_orders WHERE id = ?').get(result.lastInsertRowid);
     res.json(created);
   } catch (e) {
+    if (e instanceof ReviewError) return res.status(e.status).json({ message: e.message });
     console.error('新建入库单失败:', e);
     res.status(500).json({ message: e.message });
   }
@@ -137,6 +142,8 @@ router.put('/:id', (req, res) => {
   }
 
   const merged = { ...cur, ...pick(req.body) };
+  // 编辑时保留原始关联，不能通过修改单据转移扣减。
+  merged.source_order_id = cur.source_order_id;
   if (req.body.material_name === undefined) merged.material_name = cur.material_name;
   // 单价或送货啤数变了 → 重算金额（除非用户显式传了 amount）
   if (req.body.amount == null && (req.body.delivery_shots !== undefined || req.body.unit_price !== undefined)) {
@@ -147,7 +154,15 @@ router.put('/:id', (req, res) => {
   merged.updated_at = new Date().toISOString();
 
   const sql = `UPDATE pi_warehouse_orders SET ${COLS.map(c => `${c}=@${c}`).join(', ')}, updated_at=@updated_at WHERE id=@id`;
-  db.prepare(sql).run({ ...merged, id: cur.id });
+  try {
+    db.transaction(() => {
+      validateOrderDelivery(merged, cur.id);
+      db.prepare(sql).run({ ...merged, id: cur.id });
+    })();
+  } catch (e) {
+    if (e instanceof ReviewError) return res.status(e.status).json({ message: e.message });
+    throw e;
+  }
 
   const updated = db.prepare('SELECT * FROM pi_warehouse_orders WHERE id = ?').get(cur.id);
   res.json(updated);
@@ -194,6 +209,34 @@ router.get('/_/completed-orders', (req, res) => {
   }
   sql += ' ORDER BY created_at DESC, id DESC LIMIT 300';
   res.json(db.prepare(sql).all(...params));
+});
+
+// 入库记录（包括待入库）在保存时即占用订单的待送啤数。
+function validateOrderDelivery(row, excludeId = 0) {
+  if (row.source_order_id == null) return;
+  if (!Number.isSafeInteger(row.source_order_id) || row.source_order_id < 1)
+    throw new ReviewError('关联订单无效', 400);
+  const order = db.prepare('SELECT workshop, quantity_needed FROM orders WHERE id=?').get(row.source_order_id);
+  if (!order || order.workshop !== row.workshop) throw new ReviewError('关联订单不存在或车间不一致');
+  if (!Number.isSafeInteger(row.delivery_shots) || row.delivery_shots < 1)
+    throw new ReviewError('请填写大于0的整数送货啤数', 400);
+  const sent = db.prepare('SELECT COALESCE(SUM(delivery_shots), 0) AS total FROM pi_warehouse_orders WHERE source_order_id=? AND id<>?').get(row.source_order_id, excludeId).total;
+  const remaining = Math.max(0, (Number(order.quantity_needed) || 0) - sent);
+  if (row.delivery_shots > remaining) throw new ReviewError(`送货啤数超过订单剩余 ${remaining} 啤，请刷新后重试`);
+}
+
+router.get('/_/available-orders', (req, res) => {
+  const workshop = req.query.workshop || 'B';
+  const keyword = (req.query.keyword || '').trim();
+  const kw = `%${keyword}%`;
+  const rows = db.prepare(`SELECT o.id, o.product_code, o.mold_no, o.mold_name, o.material_name, o.color, o.color_powder_no,
+      o.material_type, o.shot_weight, o.material_kg, o.quantity_needed, o.accumulated,
+      o.cavity, o.order_no, o.packing_qty, o.order_notes,
+      COALESCE((SELECT SUM(w.delivery_shots) FROM pi_warehouse_orders w WHERE w.source_order_id=o.id), 0) AS delivered_shots
+    FROM orders o WHERE o.workshop=? AND (o.mold_no LIKE ? OR o.mold_name LIKE ? OR o.material_name LIKE ? OR o.product_code LIKE ? OR o.order_no LIKE ? OR ?='')
+    ORDER BY o.created_at DESC, o.id DESC`).all(workshop, kw, kw, kw, kw, kw, keyword);
+  res.json(rows.map(o => ({ ...o, remaining_shots: Math.max(0, (Number(o.quantity_needed) || 0) - o.delivered_shots) }))
+    .filter(o => o.remaining_shots > 0));
 });
 
 // ---- PMC 选项（已用过的 + 外发供应商表里有的 PMC） ----

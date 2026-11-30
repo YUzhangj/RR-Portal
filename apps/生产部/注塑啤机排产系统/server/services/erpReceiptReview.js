@@ -85,6 +85,26 @@ function parseQuantities(body) {
 function createErpReceiptReview(db) {
   const get = db.prepare('SELECT * FROM erp_receipt_returns WHERE request_id=?');
   const row = db.prepare('SELECT * FROM pi_warehouse_orders WHERE id=?');
+  function validateLinkedQuantities(changes) {
+    const groups = new Map();
+    for (const change of changes) {
+      const current = row.get(change.id);
+      if (!current?.source_order_id) continue;
+      if (!Number.isSafeInteger(change.delivery_shots) || change.delivery_shots < 1)
+        fail('关联订单的入库单必须填写送货啤数');
+      const entry = groups.get(current.source_order_id) || { old: 0, next: 0 };
+      entry.old += Number(current.delivery_shots) || 0;
+      entry.next += change.delivery_shots;
+      groups.set(current.source_order_id, entry);
+    }
+    for (const [orderId, amounts] of groups) {
+      const order = db.prepare('SELECT quantity_needed FROM orders WHERE id=?').get(orderId);
+      if (!order) fail('关联订单不存在，无法修改送货啤数');
+      const total = db.prepare('SELECT COALESCE(SUM(delivery_shots),0) AS total FROM pi_warehouse_orders WHERE source_order_id=?').get(orderId).total;
+      const remaining = Math.max(0, (Number(order.quantity_needed) || 0) - (total - amounts.old));
+      if (amounts.next > remaining) fail(`送货啤数超过订单剩余 ${remaining} 啤，请刷新后重试`);
+    }
+  }
   function result(group) {
     return { request_id: group.request_id, erp_receipt_no: group.erp_receipt_no, round: group.round,
       workshop: group.workshop, ids: JSON.parse(group.ids_json), status: group.status,
@@ -153,6 +173,7 @@ function createErpReceiptReview(db) {
     const group = exactGroup(dto);
     if (group.status === 'resubmitted' && group.submission_revision === dto.submission_revision + 1 && group.submission_json === JSON.stringify(dto.rows)) return result(group);
     if (group.status !== 'returned' || group.submission_revision !== dto.submission_revision) fail('该单已送审或版本已更新，请刷新');
+    validateLinkedQuantities(dto.rows);
     const revision = group.submission_revision + 1;
     const time = now();
     const update = db.prepare(`UPDATE pi_warehouse_orders SET delivery_pcs=?,delivery_shots=?,
@@ -169,6 +190,7 @@ function createErpReceiptReview(db) {
     const current = row.get(id);
     assert(current?.erp_return_token);
     if (current.erp_review_status !== 'returned') fail('该单已重新送ERP审核，不能再修改数量');
+    validateLinkedQuantities([{ id, ...values }]);
     db.prepare(`UPDATE pi_warehouse_orders SET delivery_pcs=?,delivery_shots=?,
       amount=CASE WHEN ? IS NOT NULL AND unit_price IS NOT NULL THEN ROUND(?*unit_price,2) ELSE NULL END,updated_at=? WHERE id=?`)
       .run(values.delivery_pcs, values.delivery_shots, values.delivery_shots, values.delivery_shots, now(), id);

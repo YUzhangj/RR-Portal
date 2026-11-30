@@ -322,3 +322,17 @@ test('批量补名的未知ID、跨车间、额外qty字段、空名、重复ID�
   assert.equal((await request(`${api}/_/erp-material-names`, payload, 'POST', 'bad')).status, 401);
   assert.equal(JSON.stringify(group.ids.map(row)), before);
 });
+
+test('关联订单的ERP打回数量不能超过剩余啤数', async () => {
+  const order = Number(db.prepare("INSERT INTO orders(workshop,quantity_needed) VALUES('AT',100)").run().lastInsertRowid);
+  const group = seed({ count: 2 });
+  db.prepare('UPDATE pi_warehouse_orders SET source_order_id=? WHERE id IN (?,?)').run(order, ...group.ids);
+  await request(`${api}/_/erp-return`, group);
+  const tooMany = { ...submitDto(group), rows: group.ids.map(id => ({ id, delivery_pcs: 360, delivery_shots: 60 })) };
+  assert.equal((await request(`${api}/_/erp-resubmit`, tooMany, 'POST', signSession('AT'))).status, 409);
+  assert.equal(row(group.ids[0]).delivery_shots, 10);
+  assert.equal((await request(`${api}/${group.ids[0]}`, { delivery_pcs: 600, delivery_shots: 100 }, 'PUT', signSession('AT'))).status, 409);
+  const valid = { ...submitDto(group), rows: group.ids.map(id => ({ id, delivery_pcs: 300, delivery_shots: 50 })) };
+  assert.equal((await request(`${api}/_/erp-resubmit`, valid, 'POST', signSession('AT'))).status, 200);
+  assert.equal(row(group.ids[0]).delivery_shots, 50);
+});
