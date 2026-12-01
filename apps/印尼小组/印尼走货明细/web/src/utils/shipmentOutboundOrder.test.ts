@@ -82,7 +82,7 @@ it('多次拉入保留既有行位置，合并物料保留首次来源位置，�
   expect(consolidated[0].outbound_ids).toEqual([109, 201])
   expect(consolidated[0].qty).toBe(15)
   const shared = ordered.map((row, i) => ({ ...row, supplier: 'S', customs_company: 'S', carton_group: i === 1 ? undefined : 'G' }))
-  expect(sortShipmentItems(shared, materials)).toEqual(shared)
+  expect(sortShipmentItems(shared, materials).map(row => row.outbound_id)).toEqual([109, 105, 201, 101])
   expect(cartonLayout(shared, materials).reduce((sum, row) => sum + row.count, 0)).toBe(2)
   expect(ordered).toEqual(before)
 })

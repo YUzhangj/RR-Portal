@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useBeforeUnload, useBlocker } from 'react-router-dom'
 import {
-  AutoComplete, Button, Card, Col, Drawer, Form, Input, InputNumber, Popconfirm,
+  Alert, AutoComplete, Button, Card, Col, ConfigProvider, Drawer, Form, Input, InputNumber, Modal, Popconfirm, Spin,
   Row, Select, Space, Switch, Table, Tabs, Tag, Typography, App,
 } from 'antd'
 import { api, type Dictionaries, type Material, type Molding, type MoldingPart, type Product, type ProductDetail, type SupplierDict } from '../api/client'
+import { loadImportProductDetail } from '../api/importProductDetail'
 import { MATERIAL_CATEGORIES, inferMaterialCategory } from '../utils/engineeringImport'
 import { resolveMaterialTranslation } from '../utils/materialTranslate'
 import { mergeImportedMaterials, recommendMaterialChoices, resolveMaterialImport, type ImportChoice } from '../utils/materialImportMerge'
@@ -41,6 +43,13 @@ export default function ProductsPage() {
   const originalMaterialsRef = useRef<Material[]>([])
   const [customers, setCustomers] = useState<string[]>([])
   const [savingDetail, setSavingDetail] = useState(false)
+  const [editorDirty, setEditorDirty] = useState(false)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [detailError, setDetailError] = useState('')
+  const [closeRequested, setCloseRequested] = useState(false)
+  const editorSession = useRef(0)
+  const savePending = useRef(false)
+  const renderSession = editorSession.current
   const [activeTab, setActiveTab] = useState<'mold' | 'mat'>('mold')
   const [dicts, setDicts] = useState<Dictionaries>({ hs: [], suppliers: [], translations: [] })
   const dictionaryRequestRef = useRef(0)
@@ -68,41 +77,84 @@ export default function ProductsPage() {
   }
   useEffect(() => { loadCustomers(); loadDicts() }, [])
   useEffect(() => { loadList() }, [loadList])
+  useEffect(() => {
+    const session = editorSession
+    return () => { session.current++ }
+  }, [])
+
+  function markProductDirty() { setEditorDirty(true) }
+  function changeMaterials(next: Material[]) {
+    if (renderSession !== editorSession.current) return
+    if (savePending.current) { message.warning('正在保存，待完成后请重新应用这次物料修改'); return }
+    setMaterials(next); markProductDirty()
+  }
+  function changeMoldings(next: Molding[]) {
+    if (renderSession !== editorSession.current) return
+    if (savePending.current) { message.warning('正在保存，待完成后请重新应用这次排模修改'); return }
+    setMoldings(next); markProductDirty()
+  }
+  function closeEditor() {
+    if (savePending.current) { message.info('正在保存，请完成后再关闭'); return }
+    editorSession.current++
+    setEditing(null); setCreating(false); setDrawerFull(false)
+    setEditorDirty(false); setCloseRequested(false); setDetailLoading(false); setDetailError('')
+  }
+  function requestCloseEditor() {
+    if (savePending.current) { message.info('正在保存，请完成后再关闭'); return }
+    if (editorDirty) setCloseRequested(true)
+    else closeEditor()
+  }
 
   function openCreate() {
+    editorSession.current++
+    setEditorDirty(false); setCloseRequested(false); setDetailLoading(false); setDetailError('')
     setCreating(true); setEditing(null); setActiveTab('mold')
     form.resetFields(); setMoldings([]); setMaterials([]); originalMaterialsRef.current = []
   }
 
   async function openEdit(p: Product, tab: 'mold' | 'mat' = 'mold') {
+    const session = ++editorSession.current
+    setEditorDirty(false); setCloseRequested(false); setDetailLoading(true); setDetailError('')
     setEditing(p); setCreating(false); setActiveTab(tab)
     form.resetFields()
-    setTimeout(() => form.setFieldsValue({ code: p.code, name: p.name, customer: p.customer }), 0)
+    setTimeout(() => { if (session === editorSession.current) form.setFieldsValue({ code: p.code, name: p.name, customer: p.customer }) }, 0)
     setMoldings([]); setMaterials([])
     try {
       const { data } = await api.get<ProductDetail>(`/products/by-code?code=${encodeURIComponent(p.code)}`)
+      if (session !== editorSession.current) return
+      if (!Array.isArray(data.materials) || !Array.isArray(data.moldings)) throw new Error('货号资料响应不完整')
       setMoldings(Array.isArray(data.moldings) ? data.moldings : [])
       const loadedMaterials = Array.isArray(data.materials) ? data.materials : []
       setMaterials(loadedMaterials)
       originalMaterialsRef.current = loadedMaterials.map(m => ({ ...m }))
     } catch (e: any) {
+      if (session !== editorSession.current) return
+      setDetailError('加载失败，请重新加载后编辑，避免将不完整资料保存回货号库。')
       message.error('加载货号详情失败: ' + (e?.message ?? e))
+    } finally {
+      if (session === editorSession.current) setDetailLoading(false)
     }
   }
 
   async function save() {
-    const v = await form.validateFields()
-    const code = v.code?.trim()
-    if (!code) return
-    const originalCode = editing?.code ?? code
+    if (savePending.current || detailLoading || detailError) return false
+    savePending.current = true
+    const session = editorSession.current
     setSavingDetail(true)
     try {
+      const v = await form.validateFields()
+      const code = v.code?.trim()
+      if (!code || session !== editorSession.current) return false
+      const originalCode = editing?.code ?? code
       await api.put(`/products/by-code?code=${encodeURIComponent(originalCode)}`, {
         code,
         name: v.name ?? '',
         customer: v.customer ?? '',
         moldings,
       })
+      if (session !== editorSession.current) return false
+      // Retry against the renamed product if the following material save fails.
+      setEditing(prev => ({ ...(prev ?? {}), code, name: v.name ?? '', customer: v.customer ?? '' }))
       // Replace materials via bulk PUT. Backend upserts by id; rows removed in UI are soft-removed if referenced, else deleted.
       const { data: materialSave } = await api.put(`/materials/bulk/by-code?code=${encodeURIComponent(code)}`, {
         materials: materials.map((m) => ({
@@ -130,6 +182,7 @@ export default function ProductsPage() {
           usage_qty: m.usage_qty ?? 1,
         })),
       })
+      if (session !== editorSession.current) return false
       const originalById = new Map(originalMaterialsRef.current
         .filter(m => m.id != null)
         .map(m => [Number(m.id), m]))
@@ -202,16 +255,26 @@ export default function ProductsPage() {
       // 停留在编辑页；重新拉详情回填物料 id（再次保存按 id upsert，不重复新增）
       try {
         const { data } = await api.get<ProductDetail>(`/products/by-code?code=${encodeURIComponent(code)}`)
+        if (session !== editorSession.current) return false
+        if (!Array.isArray(data.materials) || !Array.isArray(data.moldings)) throw new Error('保存后详情响应不完整')
         if (Array.isArray(data.materials)) {
           setMaterials(data.materials)
           originalMaterialsRef.current = data.materials.map(m => ({ ...m }))
         }
         if (Array.isArray(data.moldings)) setMoldings(data.moldings)
         setEditing(prev => ({ ...(prev ?? {}), code, name: v.name ?? '', customer: v.customer ?? '' }))
-      } catch {}
+        setEditorDirty(false)
+      } catch {
+        if (session !== editorSession.current) return false
+        setEditorDirty(false)
+        setDetailError('资料已保存，但详情刷新失败。请先重新加载，确认最新物料后再继续编辑。')
+      }
+      return true
     } catch {
       /* 拦截器已提示 */
+      return false
     } finally {
+      savePending.current = false
       setSavingDetail(false)
     }
   }
@@ -230,9 +293,13 @@ export default function ProductsPage() {
   const engFileRef = useRef<HTMLInputElement>(null)
 
   async function importEngineering(file: File) {
+    const previousSession = editorSession.current
+    let importSession: number | undefined
     try {
       const { importEngineeringFile } = await import('../utils/engineeringImport')
       const r = await importEngineeringFile(file, { hsDict: dicts.hs })
+      const existing = await loadImportProductDetail(r.code)
+      if (previousSession !== editorSession.current) return
       // 内嵌图片(dataURL) → 上传换 image_id（物料用 image_id；排模件直接把 image 换成 image_id 字符串）
       const matImg = r.materials.filter((m: any) => m.image && String(m.image).startsWith('data:'))
       const partImg = r.moldings.flatMap(md => (md.parts ?? [])).filter((p: any) => p.image && String(p.image).startsWith('data:'))
@@ -244,54 +311,60 @@ export default function ProductsPage() {
         ])
         message.info(`已识别并上传图片：物料 ${matImg.length} 张 / 排模件 ${partImg.length} 张`)
       }
-      const existing = rows.find(p => p.code === r.code)
+      if (previousSession !== editorSession.current) { message.info('编辑货号已切换，未应用这次工程资料，请重新导入'); return }
+      const session = ++editorSession.current
+      importSession = session
+      setEditorDirty(true); setCloseRequested(false); setDetailLoading(true); setDetailError('')
       const importedCustomer = r.customer || existing?.customer || customerFilter || ''
       const p: Product = existing ?? { code: r.code, name: r.name, customer: importedCustomer }
       setEditing(p); setCreating(!existing); setActiveTab('mat'); setMoldings([]); setMaterials([])
       form.resetFields()
-      setTimeout(() => form.setFieldsValue({ code: r.code, name: r.name || existing?.name || '', customer: importedCustomer }), 0)
+      setTimeout(() => { if (session === editorSession.current) form.setFieldsValue({ code: r.code, name: r.name || existing?.name || '', customer: importedCustomer }) }, 0)
       // If existing, fetch current detail then merge (replace strategy)
       if (existing) {
-        try {
-          const { data } = await api.get<ProductDetail>(`/products/by-code?code=${encodeURIComponent(r.code)}`)
-          // 工程资料也按编码、规格和名称识别旧物料；歧义项不直接追加。
-          const existingMats = Array.isArray(data.materials) ? data.materials : []
-          originalMaterialsRef.current = existingMats.map(m => ({ ...m }))
-          const merged = mergeImportedMaterials(existingMats, r.materials, true)
-          setMaterials(merged.rows)
-          message.info(`物料匹配：更新 ${merged.updated} 行，新增 ${merged.added} 行，待核对 ${merged.conflicts.length} 行；已有物料单位保持不变`)
-          if (merged.pending.length) {
-            const reviewRows = merged.rows.slice(0, existingMats.length)
-            const recommended = recommendMaterialChoices(reviewRows, merged.pending)
-            let choices: ImportChoice[] = [...recommended]
-            modal.confirm({
-              title: '核对后，一键确认导入', width: 850,
-              okText: '确认并应用', cancelText: '本次待核对项全部跳过', maskClosable: false,
-              content: <MaterialImportReview rows={reviewRows} pending={merged.pending} recommended={recommended} onChange={next => { choices = next }} />,
-              onOk: () => {
-                try {
-                  const resolved = resolveMaterialImport(merged.rows, merged.pending, choices, existingMats.length)
-                  setMaterials(resolved)
-                  message.success('选择已应用，已有物料单位保持不变，请检查物料后点击保存')
-                } catch (error: any) {
-                  message.error(error.message)
-                  return Promise.reject(error)
-                }
-              },
-            })
-          }
-          // Match the full style/color variant, not just the shared mold number.
-          const existingMoldings = Array.isArray(data.moldings) ? data.moldings : []
-          setMoldings(mergeImportedMoldings(existingMoldings, r.moldings))
-        } catch (error) { throw error }
+        // 工程资料也按编码、规格和名称识别旧物料；歧义项不直接追加。
+        const existingMats = existing.materials
+        originalMaterialsRef.current = existingMats.map(m => ({ ...m }))
+        const merged = mergeImportedMaterials(existingMats, r.materials, true)
+        setMaterials(merged.rows)
+        message.info(`物料匹配：更新 ${merged.updated} 行，新增 ${merged.added} 行，待核对 ${merged.conflicts.length} 行；已有物料单位保持不变`)
+        if (merged.pending.length) {
+          const reviewRows = merged.rows.slice(0, existingMats.length)
+          const recommended = recommendMaterialChoices(reviewRows, merged.pending)
+          let choices: ImportChoice[] = [...recommended]
+          modal.confirm({
+            title: '核对后，一键确认导入', width: 850,
+            okText: '确认并应用', cancelText: '本次待核对项全部跳过', maskClosable: false,
+            content: <MaterialImportReview rows={reviewRows} pending={merged.pending} recommended={recommended} onChange={next => { choices = next }} />,
+            onOk: () => {
+              if (session !== editorSession.current || savePending.current) return Promise.reject(new Error('编辑货号已变化或正在保存，请重新导入'))
+              try {
+                const resolved = resolveMaterialImport(merged.rows, merged.pending, choices, existingMats.length)
+                setMaterials(resolved)
+                markProductDirty()
+                message.success('选择已应用，已有物料单位保持不变，请检查物料后点击保存')
+              } catch (error: any) {
+                message.error(error.message)
+                return Promise.reject(error)
+              }
+            },
+          })
+        }
+        // Match the full style/color variant, not just the shared mold number.
+        const existingMoldings = existing.moldings
+        setMoldings(mergeImportedMoldings(existingMoldings, r.moldings))
       } else {
         originalMaterialsRef.current = []
         setMoldings(r.moldings); setMaterials(r.materials)
       }
+      if (session !== editorSession.current) return
+      setDetailLoading(false)
       message.success(`已识别：${r.moldings.length} 个模具 / ${r.materials.length} 个物料 — 检查后点 💾 保存`)
     } catch (e: any) {
+      if (editorSession.current !== (importSession ?? previousSession)) return
       console.error('工程资料导入失败', e)
       message.error('导入失败: ' + (e?.message ?? e))
+      if (importSession != null) { setDetailLoading(false); setDetailError('工程资料尚未完整载入，请重新导入后再保存。') }
     }
   }
 
@@ -316,6 +389,17 @@ export default function ProductsPage() {
   }, [rows, filter, customerFilter])
 
   const isOpen = creating || editing !== null
+  const blocker = useBlocker(isOpen && (editorDirty || savingDetail))
+  useBeforeUnload(useCallback((event: BeforeUnloadEvent) => {
+    if (!isOpen || (!editorDirty && !savingDetail)) return
+    event.preventDefault(); event.returnValue = ''
+  }, [isOpen, editorDirty, savingDetail]))
+  useEffect(() => {
+    if (blocker.state === 'blocked' && savePending.current) {
+      message.info('正在保存，请完成后再离开')
+      blocker.reset()
+    }
+  }, [blocker, message])
 
   return (
     <div style={{ padding: 16 }}>
@@ -381,16 +465,22 @@ export default function ProductsPage() {
         open={isOpen}
         width={drawerFull ? '100vw' : '40vw'}
         title={creating ? '新建货号' : `编辑货号 — ${editing?.code}`}
-        onClose={() => { setEditing(null); setCreating(false); setDrawerFull(false) }}
+        onClose={requestCloseEditor}
         destroyOnClose
         extra={
           <Space>
+            {editorDirty && <Tag color="warning">有未保存的修改</Tag>}
             <Button onClick={() => setDrawerFull(!drawerFull)}>{drawerFull ? '⤢ 退出全屏' : '⤡ 全屏'}</Button>
-            <Button type="primary" loading={savingDetail} onClick={save}>💾 保存</Button>
+            <Button type="primary" loading={savingDetail} disabled={detailLoading || !!detailError} onClick={save}>💾 保存</Button>
           </Space>
         }
       >
-        <Form form={form} layout="vertical">
+        {editorDirty && <Alert type="warning" showIcon message="有未保存的修改，请点击右上角“保存”后再关闭或离开。" style={{ marginBottom: 16 }} />}
+        {detailLoading && <div role="status" style={{ marginBottom: 16 }}><Spin /> 正在加载货号资料…</div>}
+        {detailError && <Alert type="error" showIcon message={detailError} style={{ marginBottom: 16 }}
+          action={<Button onClick={() => editing && openEdit(editing, activeTab)}>重新加载</Button>} />}
+        <ConfigProvider componentDisabled={savingDetail || detailLoading || !!detailError}>
+        <Form form={form} layout="vertical" onValuesChange={markProductDirty}>
           <Row gutter={16}>
             <Col span={6}>
               <Form.Item name="code" label="编码" rules={[
@@ -421,13 +511,13 @@ export default function ProductsPage() {
           items={[
             {
               key: 'mold', label: `排模表 (${moldings.length})`,
-              children: <MoldingsEditor value={moldings} onChange={setMoldings} dicts={dicts} />,
+              children: <MoldingsEditor value={moldings} onChange={changeMoldings} dicts={dicts} />,
             },
             {
               key: 'mat', label: `物料子表 (${materials.length})`,
               children: <MaterialsEditor
                 rows={materials}
-                onChange={setMaterials}
+                onChange={changeMaterials}
                 dicts={dicts}
                 onSuppliersChanged={(profile) => {
                   // 档案保存已成功，先失效旧请求，再同步当前显示与立即保存使用的资料。
@@ -452,10 +542,18 @@ export default function ProductsPage() {
           ]}
         />
 
-        <p style={{ color: '#999', fontSize: 12, marginTop: 16 }}>
-          📌 阶段 2b 待加：模具图片上传、物料直接增删改 + Excel 批量导入、HS / 供应商自动填充按钮。
-        </p>
+        </ConfigProvider>
       </Drawer>
+      <Modal open={closeRequested && isOpen} title="有未保存的修改" okText="放弃修改并关闭" cancelText="继续编辑"
+        okButtonProps={{ danger: true }} onOk={closeEditor} onCancel={() => setCloseRequested(false)}>
+        当前货号的修改尚未保存。继续编辑后可点击右上角“保存”；放弃修改将丢失本次编辑内容。
+      </Modal>
+      <Modal open={blocker.state === 'blocked' && !savingDetail} title="离开前请确认未保存的修改"
+        okText="放弃修改并离开" cancelText="继续编辑" okButtonProps={{ danger: true }}
+        onOk={() => { if (blocker.state === 'blocked') blocker.proceed() }}
+        onCancel={() => { if (blocker.state === 'blocked') blocker.reset() }}>
+        货号库的修改尚未保存。请继续编辑并保存，或确认放弃修改后离开。
+      </Modal>
     </div>
   )
 }

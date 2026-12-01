@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react'
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { createBrowserRouter, RouterProvider, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { App as AntApp, ConfigProvider, Spin } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import AppLayout from './layouts/AppLayout'
@@ -43,11 +43,8 @@ function HomeRedirect() {
   return <Navigate to={first?.path || (auth.isAdmin ? '/users' : '/login')} replace />
 }
 
-export default function App() {
+function AppRoutes() {
   return (
-    <ConfigProvider locale={zhCN}>
-      <AntApp>
-      <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, '')}>
         <AuthProvider>
         <Suspense fallback={Fallback}>
           <Routes>
@@ -73,10 +70,17 @@ export default function App() {
           </Routes>
         </Suspense>
         </AuthProvider>
-      </BrowserRouter>
-      </AntApp>
-    </ConfigProvider>
   )
+}
+
+// A data router provides supported navigation blocking, including browser back,
+// while retaining the existing route tree and deployment base paths.
+const router = createBrowserRouter([{ path: '*', element: <AppRoutes /> }], {
+  basename: import.meta.env.BASE_URL.replace(/\/$/, '') || '/',
+})
+
+export default function App() {
+  return <ConfigProvider locale={zhCN}><AntApp><RouterProvider router={router} /></AntApp></ConfigProvider>
 }
 
 function AdminRoute({ children }: { children: React.ReactNode }) {

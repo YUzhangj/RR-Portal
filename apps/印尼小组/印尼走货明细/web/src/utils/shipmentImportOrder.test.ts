@@ -55,7 +55,7 @@ it('reimport interleaves updates and additions in file order without deleting un
   expect(matching).toEqual(before)
 })
 
-it('consolidation stays at first source position and nonconsecutive shared cartons never merge across other goods', () => {
+it('consolidation stays at first source position and explicit shared cartons are gathered without absorbing other goods', () => {
   const rows = importRows(['first', 'middle', 'first', 'last']).map((row, index) => ({ ...row,
     outbound_id: index + 1, qty: 10, kg: 10, price: 2, supplier: 'same', customs_company: 'same',
     material_snapshot: { ...row.material_snapshot, id: index === 2 ? 1 : index + 1, supplier: 'same', customs_company: 'same' },
@@ -68,13 +68,13 @@ it('consolidation stays at first source position and nonconsecutive shared carto
   const shared = rows.map((row, index) => ({ ...row, cartons: index === 1 ? 3 : 2,
     carton_group: index === 1 ? undefined : 'shared' }))
   const ordered = sortShipmentItems(shared, materials)
-  expect(ordered).toEqual(shared)
+  expect(ordered.map(row => row._rowKey)).toEqual([1, 3, 4, 2])
   const layout = cartonLayout(ordered, materials)
-  expect(layout).toEqual([{ span: 1, count: 2 }, { span: 1, count: 3 }, { span: 2, count: 0 }, { span: 0, count: 0 }])
+  expect(layout).toEqual([{ span: 3, count: 2 }, { span: 0, count: 0 }, { span: 0, count: 0 }, { span: 1, count: 3 }])
   expect(layout.reduce((sum, row) => sum + row.count, 0)).toBe(5)
 })
 
-it.each(['rri', 'rrm'])('exported main table preserves imported order and correct shared-carton cells (%s)', async customer => {
+it.each(['rri', 'rrm'])('exported main table gathers explicit carton groups at the first source position (%s)', async customer => {
   vi.stubGlobal('DOMParser', DOMParser)
   try {
     const items = importRows(['Z-first', 'A-second', 'M-third', 'B-fourth'])
@@ -87,10 +87,10 @@ it.each(['rri', 'rrm'])('exported main table preserves imported order and correc
       form: { customer: customer.toUpperCase(), containerNo: 'SOURCE-ORDER', rate: .93 }, mainOnly: true,
     })
     const sheet = XLSX.read(await blob.arrayBuffer(), { type: 'array' }).Sheets['SOURCE-ORDER']
-    expect([4, 5, 6, 7].map(row => sheet['F' + row]?.v)).toEqual(['Z-first', 'A-second', 'M-third', 'B-fourth'])
-    expect([4, 5, 6, 7].map(row => sheet['AT' + row]?.v || 0)).toEqual([2, 3, 0, 0])
-    expect(sheet['!merges']).toContainEqual({ s: { r: 5, c: 45 }, e: { r: 6, c: 45 } })
-    expect(sheet['!merges']).not.toContainEqual({ s: { r: 3, c: 45 }, e: { r: 5, c: 45 } })
+    expect([4, 5, 6, 7].map(row => sheet['F' + row]?.v)).toEqual(['Z-first', 'M-third', 'B-fourth', 'A-second'])
+    expect([4, 5, 6, 7].map(row => sheet['AT' + row]?.v || 0)).toEqual([2, 0, 0, 3])
+    expect(sheet['!merges']).toContainEqual({ s: { r: 3, c: 45 }, e: { r: 5, c: 45 } })
+    expect(sheet['!merges']).not.toContainEqual({ s: { r: 5, c: 45 }, e: { r: 6, c: 45 } })
   } finally { vi.unstubAllGlobals() }
 }, 60000)
 
@@ -140,10 +140,10 @@ it.each(['rri', 'rrm', 'legacy'])('same-carton CBM merges with carton count, cou
   })
   const sheet = XLSX.read(await blob.arrayBuffer(), { type: 'array', cellNF: true }).Sheets['CARTON-CBM']
   expect(items).toEqual(before)
-  expect([4, 5, 6, 7].map(row => sheet[`F${row}`].v)).toEqual(['shared-a', 'shared-b', 'separate', 'shared-c'])
+  expect([4, 5, 6, 7].map(row => sheet[`F${row}`].v)).toEqual(['shared-a', 'shared-b', 'shared-c', 'separate'])
   for (const column of ['R', 'S', 'AT']) {
     const col = XLSX.utils.decode_col(column)
-    expect(sheet['!merges']).toContainEqual({ s: { r: 3, c: col }, e: { r: 4, c: col } })
+    expect(sheet['!merges']).toContainEqual({ s: { r: 3, c: col }, e: { r: 5, c: col } })
     expect(sheet['!merges']).not.toContainEqual({ s: { r: 3, c: col }, e: { r: 6, c: col } })
     expect(sheet[`${column}5`]?.v || '').toBe('')
   }
@@ -151,10 +151,10 @@ it.each(['rri', 'rrm', 'legacy'])('same-carton CBM merges with carton count, cou
   expect(sheet.R4.v).toBeCloseTo(30 * 20 * 10 / 28316.75 * 0.0283, 12)
   expect(sheet.S4.f).toBe('ROUND(R4*AT4,2)')
   expect(sheet.S4.v).toBe(.01)
-  expect(sheet.S6.v).toBe(.2)
-  expect(sheet.S7.v).toBe(0)
+  expect(sheet.S6?.v || 0).toBe(0)
+  expect(sheet.S7.v).toBe(.2)
   expect(sheet.S9.f).toBe('SUM(S4:S7)')
   expect(sheet.S9.v).toBeCloseTo(.21, 12)
-  for (const address of ['R4', 'S4', 'R6', 'S6', 'R7', 'S7', 'S9']) expect(sheet[address].z).toBe('0.00')
+  for (const address of ['R4', 'S4', 'R7', 'S7', 'S9']) expect(sheet[address].z).toBe('0.00')
   expect(XLSX.utils.format_cell(sheet.S9)).toBe('0.21')
 }, 60000)

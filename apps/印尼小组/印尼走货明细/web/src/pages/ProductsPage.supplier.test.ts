@@ -38,6 +38,8 @@ async function actualSave(materials: Material[], dicts: Dictionaries, code = 'fi
   const save = compile(saveNode, {
     form: { validateFields: async () => ({ code, name: 'Edited product' }) },
     editing: { code }, setSavingDetail: noop,
+    savePending: { current: false }, editorSession: { current: 1 }, detailLoading: false, detailError: '',
+    setEditorDirty: noop, setDetailError: noop,
     api: {
       put: async (url: string, data: unknown) => { calls.push({ url, data }); return { data: {} } },
       post: async () => ({ data: {} }), get: async () => ({ data: { materials: [], moldings: [] } }),

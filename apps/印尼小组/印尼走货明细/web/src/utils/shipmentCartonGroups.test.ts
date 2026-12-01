@@ -4,6 +4,36 @@ import JSZip from 'jszip'
 import { cartonLayout, sortShipmentItems, CUSTOMS_FIXED } from './shipmentOrder'
 import { mergeMainCartonCells } from './customsExport'
 
+it.each(['import', 'outbound'])('同箱明细集中在首次位置，保存重开保持相邻，其他行相对顺序不变（%s）', source => {
+  const rows = ['纸绳甲', '纸绳乙', '马达齿', '双层齿', '输出齿', '偏心轮', '直齿', '皇冠齿', '离合齿'].map((name, i) => ({
+    material_id: i + 1, supplier: '同一供应商', customs_company: '同一报关公司',
+    carton_group: [2, 3, 6].includes(i) ? 'G1' : i >= 7 ? 'G2' : undefined,
+    cartons: [2, 3, 6].includes(i) ? 1 : i >= 7 ? 2 : 0, qty: (i + 1) * 100, kg: i + .125, price: i + 1,
+    ...(source === 'outbound' ? { outbound_id: 100 - i } : { material_snapshot: { name_zh: name, import_source: { row: i + 4 } } }),
+  }))
+  const before = structuredClone(rows)
+  const ordered = sortShipmentItems(rows, new Map())
+  expect(ordered.map(row => row.material_id)).toEqual([1, 2, 3, 4, 7, 5, 6, 8, 9])
+  expect(cartonLayout(ordered, new Map()).map(row => row.span)).toEqual([1, 1, 3, 0, 0, 1, 1, 2, 0])
+  expect(cartonLayout(ordered, new Map()).reduce((sum, row) => sum + row.count, 0)).toBe(3)
+  const reopened = JSON.parse(JSON.stringify(ordered.map((row, i) => ({ ...row, seq: i + 1 }))))
+  expect(sortShipmentItems(reopened, new Map())).toEqual(reopened)
+  expect(rows).toEqual(before)
+})
+
+it('导入同箱标记只在同一报关公司和供应商内集中，不误合并其他来源', () => {
+  const rows = [
+    { material_id: 1, outbound_id: 1, supplier: 'A', customs_company: 'A', carton_group: 'G', cartons: 1 },
+    { material_id: 2, outbound_id: 2, supplier: 'B', customs_company: 'A', carton_group: 'G', cartons: 1 },
+    { material_id: 3, outbound_id: 3, supplier: 'A', customs_company: 'B', carton_group: 'G', cartons: 1 },
+    { material_id: 4, outbound_id: 4, supplier: 'A', customs_company: 'A', carton_group: 'G', cartons: 1 },
+  ]
+  const result = sortShipmentItems(rows, new Map())
+  expect(result.map(row => row.material_id)).toEqual([1, 4, 2, 3])
+  expect(cartonLayout(result, new Map()).map(row => row.span)).toEqual([2, 0, 1, 1])
+  expect(cartonLayout(result, new Map()).reduce((sum, row) => sum + row.count, 0)).toBe(3)
+})
+
 it('组内同箱排列相邻，箱数只计算一次；相同分组标记不能跨供应商或报关公司', () => {
   const rows = [
     { material_id: 1, supplier: 'A', carton_group: 'g', cartons: 1 },
