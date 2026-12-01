@@ -11,7 +11,7 @@ export const shipmentSheetFields = [
   'contract_no', 'contract_date', 'invoice_no', 'invoice_date', '', '',
   'supplier', 'po_date', 'po_no', 'price', 'currency', '', 'customs_company',
   'bl_head', 'cartons', 'qty_per_carton', 'pallet', 'carton_no',
-  'material:length', 'material:width', 'material:height', 'material:weight_per_carton',
+  'material:length', 'material:width', 'material:height', '', 'material:weight_per_carton',
   'weighing_qty', '', 'material:net_per_pc', '',
 ] as const
 

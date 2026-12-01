@@ -44,7 +44,7 @@ export function consolidateShipmentItems<T extends BatchItem>(
       return null
     return JSON.stringify([identity, item.outbound_id,
       text(item.supplier || material.supplier), effectiveCustomsCompany(item, material, fallback), invoiceCustomsCompany(item, material),
-      ...['name_zh', 'product_code', 'related_product_code', 'spec', 'category', 'hs_cn', 'hs_id', 'tool_kind'].map(field => material[field as keyof Material] ?? ''),
+      ...['name_zh', 'product_code', 'related_product_code', 'material_code', 'spec', 'category', 'hs_cn', 'hs_id', 'tool_kind'].map(field => material[field as keyof Material] ?? ''),
       ...(['hs_cn', 'hs_id'] as const).map(field => snapshot
         ? material.shipment_hs_product_fallback === true && material[field] == null : !material[field]),
       text(material.unit_kg || 'KGM'), text(item.purchase_unit || (isPaperRope(material.name_zh) ? '米' : '个')),
@@ -100,7 +100,7 @@ export function consolidateShipmentItems<T extends BatchItem>(
       linkedPacking ? [snapshot.shipment_outbound_link_group, text(item.qty_per_carton)] : null,
       // Confirmed local snapshots may use different translations for the same
       // material ID. Declaration and packing attributes still define boundaries.
-      ...['name_zh', 'product_code', 'related_product_code', 'spec', 'category', 'hs_cn', 'hs_id',
+      ...['name_zh', 'product_code', 'related_product_code', 'material_code', 'spec', 'category', 'hs_cn', 'hs_id',
         'tool_kind', 'length', 'width', 'height', 'weight_per_carton', 'gross_per_pc', 'net_per_pc'].map(field => material?.[field as keyof Material] ?? ''),
       // Blank imported HS is an explicit declaration, while ordinary rows can
       // inherit product HS. Those different semantics must never collapse.

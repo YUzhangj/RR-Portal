@@ -5,7 +5,7 @@ import { mergeShipmentImportMaterial, planShipmentImport, type ExistingShipmentI
 const linkedFields = ['cartons', 'carton_no', 'carton_group', 'qty_per_carton', 'weighing_qty', 'pallet',
   'customs_company', 'bl_head', 'contract_no', 'contract_date', 'invoice_no', 'invoice_date', 'product_use', 'formula_name'] as const
 const linkedMaterialFields = ['length', 'width', 'height', 'weight_per_carton', 'gross_per_pc', 'hs_cn', 'hs_id',
-  'name_en', 'image', 'shipment_images', 'import_source'] as const
+  'name_en', 'material_code', 'image', 'shipment_images', 'import_source'] as const
 const present = (value: unknown) => value != null && value !== ''
 function importValues(row: ShipmentImportItem) {
   const values = { ...row }
@@ -37,6 +37,9 @@ export function applyShipmentImport(existing: readonly ExistingShipmentImportRow
     if (!old.outbound_id) {
       const provided = Object.fromEntries(Object.entries(importValues(row)).filter(([, value]) => present(value)))
       const snapshot = mergeShipmentImportMaterial(material, row.material_snapshot)
+      if (material?.material_code && row._fileMaterialFields && !row._fileMaterialFields.includes('material_code')) {
+        snapshot.material_code = material.material_code
+      }
       // A catalog fallback is not a successfully read file image. Missing,
       // unreadable or ambiguous file pictures must retain this shipment's image.
       if (row._fileMaterialFields && !row._fileMaterialFields.includes('image')) {

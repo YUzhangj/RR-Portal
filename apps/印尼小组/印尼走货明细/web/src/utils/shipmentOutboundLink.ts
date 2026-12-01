@@ -60,6 +60,7 @@ export function linkShipmentOutbound<T extends LinkableShipmentRow>(rows: readon
     // Keep the local packing/weight snapshot; use the explicitly confirmed identity.
     next.material_snapshot = { ...(materials.get(row.material_id!) || row.material_snapshot), id: material.id,
       product_code: material.product_code || material.related_product_code, name_zh: material.name_zh, spec: material.spec,
+      material_code: currentMaterial?.material_code || material.material_code || '',
       supplier: next.supplier, customs_company: next.customs_company }
   }
   if (row.carton_group && shipmentScope(row, materials) !== shipmentScope(next, materials))

@@ -32,6 +32,15 @@ function setup() {
   return { context, item, material }
 }
 
+it('物料编码预览与复制保留前导零，缺少编码时不显示物料 ID 或货号', () => {
+  const { context, material } = setup()
+  context.calc = () => ({})
+  context.consolidatedCartons = [{ count: 0 }]
+  expect(runInContext('sheetDisplayValue(0, 42)', context)).toBe('')
+  Object.assign(material, { material_code: '000017-A' })
+  expect(runInContext('sheetDisplayValue(0, 42)', context)).toBe('000017-A')
+})
+
 it.each(['material:length', 'material:width', 'material:height', 'material:weight_per_carton', 'weighing_qty'])(
   '实际页面 %s 未激活的预览及复制值留空，不改动原值', field => {
     const { context, item, material } = setup()
