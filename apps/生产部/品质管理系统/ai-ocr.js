@@ -179,7 +179,7 @@
 
   function weightRemark(item) {
     if (!item || !/^(?:KG|千克|公斤)$/i.test(String(item.unit || '').trim()) || !item.quantityNeedsReview) return '';
-    return '送货单重量：' + String(item.qty || '') + ' ' + item.unit + (item.sourceRemark ? '；原单备注：' + item.sourceRemark : '') + '；请确认并填写验货数量';
+    return '送货单重量：' + String(item.qty || '') + ' ' + item.unit + (item.sourceRemark ? '；原单备注：' + item.sourceRemark : '') + (item.weightQuantity ? '' : '；请确认并填写验货数量');
   }
 
   function applyFields(fields) {
@@ -206,7 +206,7 @@
     setV('ocrProductNo', first.productNo || '');
     setV('ocrProductName', /^待核对原(?:文|行)[：:]/.test(first.productName || '') ? '' : first.productName || '');
     setV('ocrRemark', weightRemark(first) || [['型号',first.model],['颜色',first.color],['原单送货/欠数',first.deliveryBalance],['箱数',first.cartons],['原单备注',first.remark]].filter(function (pair) { return pair[1]; }).map(function (pair) { return pair[0]+'：'+pair[1]; }).join('；'));
-    setV('ocrQty', weightRemark(first) ? '' : String(first.qty == null ? '' : first.qty).replace(/[^\d.]/g, ''));
+    setV('ocrQty', weightRemark(first) && !first.weightQuantity ? '' : String(first.qty == null ? '' : first.qty).replace(/[^\d.]/g, ''));
 
     var lines = [];
     if (fields.supplier) lines.push('供应商：' + fields.supplier);
@@ -369,8 +369,8 @@
     setV('f_productNo', it.productNo || '');
     setV('f_productName', /^待核对原(?:文|行)[：:]/.test(it.productName || '') ? '' : it.productName || '');
     setV('f_remark', weightRemark(it) || [['型号',it.model],['颜色',it.color],['原单送货/欠数',it.deliveryBalance],['箱数',it.cartons],['原单备注',it.remark]].filter(function (pair) { return pair[1]; }).map(function (pair) { return pair[0]+'：'+pair[1]; }).join('；'));
-    setV('f_qty', weightRemark(it) ? '' : String(it.qty == null ? '' : it.qty).replace(/[^\d.]/g, ''));
-    if (typeof window._markOcrQuantity === 'function') window._markOcrQuantity(it.quantityNeedsReview ? '待核对' : it.qty);
+    setV('f_qty', weightRemark(it) && !it.weightQuantity ? '' : String(it.qty == null ? '' : it.qty).replace(/[^\d.]/g, ''));
+    if (typeof window._markOcrQuantity === 'function') window._markOcrQuantity(it.quantityNeedsReview && !it.weightQuantity ? '待核对' : it.qty, it.unit, it.weightQuantity === true);
     if (typeof window.onQtyChange === 'function') window.onQtyChange();
     if (typeof window.onProductNoChange === 'function') window.onProductNoChange();
     setT('modalTitle', '新增验货记录（第 ' + (q.idx + 1) + '/' + q.items.length + ' 条）');
@@ -494,7 +494,7 @@
         }
         /* number 输入可能把多点原文清空，仍以原识别值标记待人工核对。 */
         if (r && r.items && r.items.length === 1 && typeof window._markOcrQuantity === 'function') {
-          var quantity = r.items[0].quantityNeedsReview ? '待核对' : r.items[0].qty;
+          var quantity = r.items[0].quantityNeedsReview && !r.items[0].weightQuantity ? '待核对' : r.items[0].qty;
           var previewQty = document.getElementById('ocrQty');
           if (r.items[0].quantityNeedsReview) {
             var previewNo = document.getElementById('ocrProductNo');
@@ -503,8 +503,8 @@
             setV('f_orderNo', previewOrder ? previewOrder.value : '');
             if (typeof window._syncOrderNoNA === 'function') window._syncOrderNoNA();
           }
-          if (quantity && typeof window._isIntegerCountText === 'function' && !window._isIntegerCountText(String(quantity)) && !(previewQty && previewQty.value.trim())) setV('f_qty', '');
-          window._markOcrQuantity(quantity);
+          if (!r.items[0].weightQuantity && quantity && typeof window._isIntegerCountText === 'function' && !window._isIntegerCountText(String(quantity)) && !(previewQty && previewQty.value.trim())) setV('f_qty', '');
+          window._markOcrQuantity(quantity, r.items[0].unit, r.items[0].weightQuantity === true);
         }
         return ret;
       };

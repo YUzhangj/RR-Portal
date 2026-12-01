@@ -102,3 +102,72 @@ test('explicit corrected source text is reparsed afresh without carrying the pre
   assert.equal(corrected.manualReviewRequired,undefined); assert.deepEqual(corrected.items,before.items);
   assert.equal(r.calls(),0,'Manual source parsing does not invoke a model');
 });
+
+const checkedWeights='合成供应商有限公司\n客户订单编号PO.NO: PO2026/S024\n送货单号：DN-WEIGHT-0024\n日期：2026-12-01\n'+
+ '|序号|产品名称|物料编号|数量/KG|累计/KG|备注|\n'+
+ '|1|合成软陶片甲|合成系列-Sky Castle|2.2√|8.0|2.2KG*1袋(备品0.2KG)|\n'+
+ '|2|合成软陶片乙|合成系列-Sky Castle|3.8√|8.0|2.5KG*1袋+1.38KG*1袋|\n'+
+ '|3|合成软陶片丙|合成系列-Sky Castle|1.0√|7.5|1KG*1袋|\n'+
+ '|4|合成软陶片丁|合成系列-Sky Castle|15.0√|15.0|2.5KG*6袋|';
+test('trailing checkmarks in exact weight quantity cells do not erase product identity or borrow accumulated weights',async()=>{
+ const r=runtime([checkedWeights]),result=await r.extract(),fields=result.fields;
+ assert.equal(r.calls(),1);assert.equal(result.rawText,checkedWeights);assert.equal(fields.orderNo,'PO2026/S024');assert.equal(fields.deliveryNo,'DN-WEIGHT-0024');
+ assert.equal(fields.items.length,4);assert.deepEqual(fields.items.map(i=>[i.productNo,i.productName,i.qty,i.unit,i.quantityNeedsReview]),[
+  ['合成系列-Sky Castle','合成软陶片甲','2.2','KG',true],['合成系列-Sky Castle','合成软陶片乙','3.8','KG',true],
+  ['合成系列-Sky Castle','合成软陶片丙','1.0','KG',true],['合成系列-Sky Castle','合成软陶片丁','15.0','KG',true],
+ ]);
+ assert.equal(fields.items[0].sourceRemark,'2.2KG*1袋(备品0.2KG)');assert.equal(fields.items[1].sourceRemark,'2.5KG*1袋+1.38KG*1袋');
+ assert.equal(fields.manualReviewRequired,true);assert.equal(result.needsManualReview,true);
+});
+for(const mark of ['√','✓','✔','✔️'])test('weight quantity accepts only one trailing check annotation: '+mark,()=>{
+ const fields=runtime().parse(checkedWeights.replace('2.2√','2.2 '+mark));assert.equal(fields.items[0].qty,'2.2');assert.equal(fields.items[0].productName,'合成软陶片甲');
+});
+test('unknown marks, missing weight values and multiple decimal separators still require row review',()=>{
+ for(const value of ['√','2.2?','2√.2','√2.2','2.2√√','1.2.3√','2.2×']) {
+  const fields=runtime().parse(checkedWeights.replace('2.2√',value));assert.equal(fields.items[0].productNo,'',value);assert.equal(fields.items[0].qty,'',value);assert.equal(fields.items[0].quantityNeedsReview,true,value);
+ }
+});
+
+test('checked weight column values flow into forms and save decimals directly without using cumulative or packaging values',async()=>{
+ const app=path.join(__dirname,'..'),front=fs.readFileSync(path.join(app,'frontend-ocr-rotation.test.js'),'utf8'),end=front.indexOf("test('manual rotations");
+ const context={require,__dirname:app,Buffer,AbortController,setImmediate,console};vm.runInNewContext(front.slice(0,end)+';this.make=fixture;',context);
+ const fields=runtime().parse(checkedWeights),x=context.make();x.upload();x.responses.push({ok:true,fields,rawText:checkedWeights,needsManualReview:true});x.b.ctx.openAddModal();
+ await x.b.ctx.startOcr();x.b.ctx.getSupplierOptions=()=>['合成供应商有限公司'];x.b.ctx.applyOcrToForm();
+ assert.equal(x.b.ctx.__qcAiResult.items.length,4);assert.match(x.b.elements.get('ocrItemsPreview').innerHTML,/合成软陶片甲/);
+ for(const [index,quantity]of ['2.2','3.8','1.0','15.0'].entries()) {
+  assert.equal(x.b.elements.get('f_qty').value,quantity);assert.equal(x.b.elements.get('f_qty').step,'any');
+  assert.doesNotMatch(x.b.elements.get('f_qty').value,/[√✓✔]/);assert.match(x.b.elements.get('f_remark').value,new RegExp(quantity+' KG'));
+  assert.equal(x.b.ctx.saveRecord({continueEntry:index<3}),true,JSON.stringify(x.b.messages));
+ }
+ assert.deepEqual(JSON.parse(JSON.stringify(x.b.json('state.records.map(r=>r.qty)'))),[2.2,3.8,1,15]);
+ assert.match(x.b.json('state.records')[0].remark,/备品0.2KG/);assert.match(x.b.json('state.records')[1].remark,/1.38KG/);
+ const first=x.b.json('state.records')[0];x.b.ctx.openEditModal(first.id);assert.equal(x.b.elements.get('f_qty').value,'2.2');
+ x.b.elements.get('f_qty').value='2.25';assert.equal(x.b.ctx.saveRecord(),true,JSON.stringify(x.b.messages));
+ assert.equal(x.b.json('state.records.find(r=>r.id==='+first.id+')').qty,2.25);
+ x.b.ctx.openAddModal();assert.notEqual(x.b.elements.get('f_qty').dataset.ocrDecimalQuantity,'1');
+ x.b.ctx._markOcrQuantity('2.2','PCS',true);assert.equal(x.b.elements.get('f_qty').dataset.ocrNeedsReview,'1');
+});
+test('a single verified weight item uses the same decimal form path while malformed edits remain blocked',async()=>{
+ const app=path.join(__dirname,'..'),front=fs.readFileSync(path.join(app,'frontend-ocr-rotation.test.js'),'utf8'),end=front.indexOf("test('manual rotations");
+ const context={require,__dirname:app,Buffer,AbortController,setImmediate,console};vm.runInNewContext(front.slice(0,end)+';this.make=fixture;',context);
+ const x=context.make(),fields=runtime().parse(checkedWeights);fields.items=fields.items.slice(0,1);x.upload();x.responses.push({ok:true,fields,rawText:checkedWeights,needsManualReview:true});x.b.ctx.openAddModal();
+ await x.b.ctx.startOcr();x.b.ctx.getSupplierOptions=()=>['合成供应商有限公司'];x.b.ctx.applyOcrToForm();
+ assert.equal(x.b.elements.get('f_qty').value,'2.2');assert.equal(x.b.elements.get('f_qty').dataset.ocrNeedsReview,'');
+ for(const invalid of ['', '2.2√','1.2.3','-2','1e3']) {x.b.elements.get('f_qty').value=invalid;assert.equal(x.b.ctx.saveRecord(),false,invalid);assert.equal(x.b.json('state.records').length,0);}
+ x.b.elements.get('f_qty').value='0.650';assert.equal(x.b.ctx.saveRecord(),true,JSON.stringify(x.b.messages));assert.equal(x.b.json('state.records')[0].qty,0.65);
+});
+
+test('saved fractional KG uses the same AQL band as the inspection report', async () => {
+ const app=path.join(__dirname,'..'),front=fs.readFileSync(path.join(app,'frontend-ocr-rotation.test.js'),'utf8');
+ const context={require,__dirname:app,Buffer,AbortController,setImmediate,console};
+ vm.runInNewContext(front.slice(0,front.indexOf("test('manual rotations"))+';this.make=fixture;',context);
+ for (const [qty,sample] of [['0.65',2],['8.5',3],['15.1',5]]) {
+  const x=context.make(),fields=runtime().parse(checkedWeights.replace('2.2√',qty+'√'));
+  fields.items=fields.items.slice(0,1);
+  x.upload();x.responses.push({ok:true,fields,rawText:checkedWeights,needsManualReview:true});x.b.ctx.openAddModal();
+  await x.b.ctx.startOcr();x.b.ctx.getSupplierOptions=()=>['合成供应商有限公司'];x.b.ctx.applyOcrToForm();
+  assert.equal(x.b.ctx.saveRecord(),true);
+  assert.equal(x.b.json('state.records')[0].sampleQty,sample);
+  assert.equal(x.b.json('state.records')[0].qty,Number(qty));
+ }
+});

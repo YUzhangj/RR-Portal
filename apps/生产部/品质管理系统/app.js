@@ -3458,25 +3458,31 @@ function extractFieldsFromOcrText(text) {
   }
 }
 
-/* 验货记录按整数计数；OCR 的小数/多点数量必须人工核对，不能由 parseInt 截断。 */
+/* 按件 OCR 数量要求整数；明确重量列允许单个小数点，保存时不截断。 */
 function _isIntegerCountText(value) {
   return /^\d+(?:\.0*)?$/.test(value) && Number.isInteger(Number(value));
 }
-function _markOcrQuantity(raw) {
+function _isDecimalQuantityText(value) {
+  return /^\d+(?:\.\d+)?$/.test(value) && Number.isFinite(Number(value)) && Number(value) <= Number.MAX_SAFE_INTEGER;
+}
+function _markOcrQuantity(raw, unit = '', weightQuantity = false) {
   const el = document.getElementById('f_qty');
   if (!el) return;
   const source = String(raw == null ? '' : raw).trim();
   el.dataset.ocrApplied = '1';
-  el.dataset.ocrNeedsReview = source && !_isIntegerCountText(source) ? '1' : '';
+  const decimal = weightQuantity && /^(?:KG|千克|公斤)$/i.test(String(unit).trim());
+  el.dataset.ocrDecimalQuantity = decimal ? '1' : '';
+  el.step = decimal ? 'any' : '1';
+  el.dataset.ocrNeedsReview = source && !(decimal ? _isDecimalQuantityText(source) : _isIntegerCountText(source)) ? '1' : '';
   if (el.dataset.ocrNeedsReview === '1') {
-    showToast('OCR 数量「' + source + '」含小数或格式不明确；当前记录按整数计数，请核对单位并换算为明确整数后保存', 'error');
+    showToast(decimal ? 'OCR 重量「' + source + '」格式不明确，请核对数量列后填写正确数字' : 'OCR 数量「' + source + '」含小数或格式不明确；当前记录按整数计数，请核对单位并换算为明确整数后保存', 'error');
   }
 }
 function _clearOcrQuantityReview() {
   window.__qcOcrFormContext = null;
   window.__qcOcrOrderReview = null;
   const el = document.getElementById('f_qty');
-  if (el) { delete el.dataset.ocrApplied; delete el.dataset.ocrNeedsReview; }
+  if (el) { delete el.dataset.ocrApplied; delete el.dataset.ocrNeedsReview; delete el.dataset.ocrDecimalQuantity; el.step = '1'; }
 }
 
 /* 应用 OCR 字段到单条录入表单 */
@@ -3501,7 +3507,8 @@ function applyOcrToForm() {
   setVal('f_orderNo', ocrOrderNo);
   _syncOrderNoNA();
   setVal('f_qty', ocrQty);
-  _markOcrQuantity(ocrQty);
+  const item = window.__qcAiResult?.items?.length === 1 ? window.__qcAiResult.items[0] : null;
+  _markOcrQuantity(ocrQty, item?.unit, item?.weightQuantity === true);
   setVal('f_type', ocrType || '来料');
   setVal('f_remark', ocrRemark);
 
@@ -3856,7 +3863,11 @@ function openEditModal(id) {
   setVal('f_orderNo',     r.orderNo || '');
   _syncOrderNoNA();   /* 旧记录 PO 为 NA 时自动勾上 */
   setVal('f_type',        r.type || '成品');
-  setVal('f_qty',         r.qty || '');
+  setVal('f_qty',         r.qty ?? '');
+  if (/^送货单重量：/.test(r.remark || '') || (Number.isFinite(Number(r.qty)) && !Number.isInteger(Number(r.qty)))) {
+    const quantityInput = document.getElementById('f_qty');
+    if (quantityInput) { quantityInput.dataset.ocrDecimalQuantity = '1'; quantityInput.step = 'any'; }
+  }
   /* 编辑旧记录：sampleQty 已有值时设 manualEdit 标记，防止被自动覆盖 */
   const _smpEl = document.getElementById('f_sampleQty');
   if (_smpEl && r.sampleQty != null) _smpEl.dataset.manualEdit = '1';
@@ -4115,7 +4126,7 @@ const _AQL_TABLE = [
 /* 按批量取 AQL 行 */
 function getAqlRowByLotSize(lotQty) {
   const q = Number(lotQty) || 0;
-  return _AQL_TABLE.find(r => q >= r.lo && q <= r.hi) || _AQL_TABLE[_AQL_TABLE.length - 1];
+  return _AQL_TABLE.find(r => q > 0 && q <= r.hi) || _AQL_TABLE[_AQL_TABLE.length - 1];
 }
 
 /* 按批量取推荐抽查数量 */
@@ -4898,7 +4909,7 @@ function _updateDefectSummary() {
 
   /* AQL 推荐抽查数量显示 */
   const qtyEl   = document.getElementById('f_qty');
-  const lotQty  = parseInt(qtyEl?.value) || 0;
+  const lotQty  = Number(qtyEl?.value) || 0;
   const sugEl   = document.getElementById('dsAqlSuggest');
   if (sugEl) sugEl.textContent = lotQty > 0 ? getAqlSampleSize(lotQty) : '—';
 
@@ -4950,7 +4961,7 @@ function onQtyChange() {
   const qtyEl    = document.getElementById('f_qty');
   const smpEl    = document.getElementById('f_sampleQty');
   if (!qtyEl || !smpEl) { calcRate(); return; }
-  const lotQty   = parseInt(qtyEl.value) || 0;
+  const lotQty   = Number(qtyEl.value) || 0;
   const suggest  = lotQty > 0 ? getAqlSampleSize(lotQty) : 0;
   /* 新增时（editingId===null）始终自动填入推荐值；
      编辑旧记录时若已手动修改则保留 */
@@ -4988,7 +4999,7 @@ function applyAqlSuggest() {
   const qtyEl = document.getElementById('f_qty');
   const smpEl = document.getElementById('f_sampleQty');
   if (!qtyEl || !smpEl) return;
-  const lotQty  = parseInt(qtyEl.value) || 0;
+  const lotQty  = Number(qtyEl.value) || 0;
   const suggest = getAqlSampleSize(lotQty);
   if (suggest > 0) {
     smpEl.value = suggest;
@@ -5199,13 +5210,15 @@ function saveRecord(options = {}) {
 
   const qtyText = getVal('f_qty');
   const qtyEl = document.getElementById('f_qty');
-  if (qtyEl?.dataset.ocrApplied === '1' &&
-      ((qtyText && !_isIntegerCountText(qtyText)) || (!qtyText && qtyEl.dataset.ocrNeedsReview === '1'))) {
-    showToast('OCR 数量不能直接保存：请核对原文和单位，并将来货数量改为明确整数；当前资料已保留', 'error');
+  const decimalQuantity = qtyEl?.dataset.ocrDecimalQuantity === '1';
+  if ((qtyEl?.dataset.ocrApplied === '1' || decimalQuantity) &&
+      ((qtyText && !(decimalQuantity ? _isDecimalQuantityText(qtyText) : _isIntegerCountText(qtyText))) ||
+       (!qtyText && (decimalQuantity || qtyEl.dataset.ocrNeedsReview === '1')))) {
+    showToast(decimalQuantity ? '请按原单数量列填写正确的重量数字；当前资料已保留' : 'OCR 数量不能直接保存：请核对原文和单位，并将来货数量改为明确整数；当前资料已保留', 'error');
     qtyEl.focus();
     return false;
   }
-  const qty    = parseInt(qtyText) || 0;
+  const qty    = (decimalQuantity ? Number(qtyText) : parseInt(qtyText)) || 0;
   let   smpRaw = getVal('f_sampleQty');
   /* 保存前二次校验：如果 qty 有值，sampleQty 应与 AQL 推荐一致 */
   const recommendSmp = qty > 0 ? getAqlSampleSize(qty) : 0;

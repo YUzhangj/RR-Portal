@@ -360,3 +360,21 @@ test('import source rows retain header and blank-row offsets before date diagnos
   assert.match(appSource, /Object.defineProperty\(obj, '__sourceRow'/);
   assert.match(appSource, /row: row.__sourceRow \|\|/);
 });
+
+test('decimal weight entry and the apply-recommendation button select the report band', () => {
+  const table = loadConstArray(appSource, '_AQL_TABLE');
+  const getRow = loadFunction(appSource, 'getAqlRowByLotSize', { _AQL_TABLE: table });
+  const elements = { f_qty: {}, f_sampleQty: { dataset: {} }, aqlSampleHint: { style: {} } };
+  const context = { document: { getElementById: id => elements[id] }, getAqlSampleSize: qty => getRow(qty).sample,
+    _updateDefectSummary() {}, showToast() {}, editingId: null };
+  const change = loadFunction(appSource, 'onQtyChange', context);
+  const apply = loadFunction(appSource, 'applyAqlSuggest', context);
+  for (const [qty, sample] of [['0.65', 2], ['8', 2], ['8.5', 3], ['15.1', 5]]) {
+    elements.f_qty.value = qty;
+    change();
+    assert.equal(Number(elements.f_sampleQty.value), sample);
+    elements.f_sampleQty.value = '';
+    apply();
+    assert.equal(Number(elements.f_sampleQty.value), sample);
+  }
+});
