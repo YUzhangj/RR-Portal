@@ -39,7 +39,7 @@
       <div class="mb-3">
         <label class="form-label fw-bold">PIN 密码</label>
         <input type="password" id="loginPin" class="form-control form-control-lg"
-               placeholder="请输入 PIN" maxlength="8" autocomplete="off"
+               placeholder="请输入 PIN" autocomplete="off"
                onkeydown="if(event.key==='Enter')doLogin()">
         <div id="loginError" class="text-danger small mt-2 d-none">
           <i class="bi bi-exclamation-circle me-1"></i>PIN 错误，请重试
@@ -180,7 +180,7 @@
         </div>
         <div class="mb-3">
           <label class="form-label fw-bold">经理 PIN 确认</label>
-          <input type="password" id="resetMgrPin" class="form-control" maxlength="8" placeholder="重新输入经理 PIN" autocomplete="off">
+          <input type="password" id="resetMgrPin" class="form-control" placeholder="重新输入经理 PIN" autocomplete="off">
         </div>
         <div id="resetPinError" class="text-danger small d-none"></div>
       </div>
@@ -261,7 +261,7 @@
       <div class="modal-footer flex-column align-items-stretch">
         <div class="mb-2">
           <label class="form-label fw-bold small mb-1">经理 PIN 确认（保存并回填需验证）</label>
-          <input type="password" id="ptMgrPin" class="form-control form-control-sm" maxlength="8" placeholder="请输入经理 PIN" autocomplete="off">
+          <input type="password" id="ptMgrPin" class="form-control form-control-sm" placeholder="请输入经理 PIN" autocomplete="off">
         </div>
         <div class="d-flex justify-content-end gap-2">
           <button class="btn btn-outline-secondary" data-bs-dismiss="modal">取消</button>
@@ -286,7 +286,7 @@
         <p class="small text-muted mb-3">将根据最新原料价格表，重新计算所有未完成订单的料费金额。</p>
         <div class="mb-3">
           <label class="form-label fw-bold">经理 PIN 确认</label>
-          <input type="password" id="recalcMgrPin" class="form-control" maxlength="8" placeholder="请输入经理 PIN" autocomplete="off">
+          <input type="password" id="recalcMgrPin" class="form-control" placeholder="请输入经理 PIN" autocomplete="off">
         </div>
         <div id="recalcError" class="text-danger small d-none"></div>
       </div>
